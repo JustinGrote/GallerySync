@@ -8,11 +8,46 @@ param(
 	$processBatchSize = $ENV:PROCESS_BATCH_SIZE ?? 500,
 	#How many days to go back in history if no checkpoint has been detected yet.
 	$defaultHistoryDays = $ENV:DEFAULT_HISTORY_DAYS ?? 7,
-	$concurrentDownloads = 30
+	$concurrentDownloads = 30,
+	$token
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+
+#For container console logs
+$PSStyle.OutputRendering = 'PlainText'
+$ErrorView = 'NormalView'
+
+function Write-ContainerError ([Management.Automation.ErrorRecord]$ErrorRecord) {
+		$errorPayload = [ordered]@{
+			timestamp  = (Get-Date).ToString('o')
+			level      = 'ERROR'
+			message    = $ErrorRecord.Exception.Message
+			errorId    = $ErrorRecord.FullyQualifiedErrorId
+			category   = $ErrorRecord.CategoryInfo.Category.ToString()
+			scriptName = $ErrorRecord.InvocationInfo.ScriptName
+			lineNumber = $ErrorRecord.InvocationInfo.ScriptLineNumber
+			lineText   = $ErrorRecord.InvocationInfo.Line.Trim()
+			stackTrace = $ErrorRecord.ScriptStackTrace
+			innerError = $ErrorRecord.Exception.InnerException?.Message
+    }
+
+		[string]$errorString = "ERROR: " + $ErrorPayload.Message + " at " + $ErrorPayload.scriptName + ":" + $ErrorPayload.lineNumber
+
+		if ($errorPayload.innerError) {
+			$errorString += " Inner error: " + $errorPayload.innerError
+		}
+		[Console]::Error.WriteLine($errorString)
+
+    # Write single-line JSON to stderr (or stdout depending on your log collector)
+    [Console]::Error.WriteLine(($errorPayload | ConvertTo-Json -Compress -Depth 3))
+    exit 1
+}
+
+trap {
+	Write-ContainerError $PSItem
+}
 
 if (-not (Get-Command sleet)) {
 	Write-Host 'Sleet not found in path. Please ensure Sleet is installed and available in the path.'
@@ -55,7 +90,9 @@ function Get-AzManagedIdentityToken {
 	return $response.access_token | ConvertTo-SecureString -AsPlainText
 }
 
-$token = Get-AzManagedIdentityToken -Resource 'https://storage.azure.com'
+if (-not $token) {
+	$token = Get-AzManagedIdentityToken -Resource 'https://storage.azure.com'
+}
 Set-AzBlobContext -Token $token
 
 $checkpointPath = $($ENV:SLEET_FEED_PATH + "/$checkpointName")
@@ -117,16 +154,21 @@ while ($true) {
 
 	Write-Host "Downloading $($packages.count) packages"
 	$packages | ForEach-Object -Throttle $concurrentDownloads -Parallel {
+		$package = $PSItem
 		$maxDownloadRetries = 3
 		for ($attempt = 1; $attempt -le $maxDownloadRetries; $attempt++) {
 			try {
-				Invoke-WebRequest $PSItem.content.src -OutFile "$(New-Guid).nupkg" -ErrorAction Stop
+				Invoke-WebRequest $package.content.src -OutFile "$(New-Guid).nupkg" -ErrorAction Stop
 				break
 			} catch {
-				if ($attempt -ge $maxDownloadRetries) {
-					throw "Failed to download package $($PSItem.id) $($PSItem.version) after $maxDownloadRetries attempts: $($PSItem.Exception.Message)"
+				if ($PSItem.Exception.Response.StatusCode -eq 404) {
+					Write-Warning "Package $($package.id) $($package.version) not found at $($package.content.src). Sometimes a known issue with PSGallery (https://github.com/PowerShell/PowerShellGallery/issues/356) Skipping."
+					break
 				}
-				Write-Host "Failed to download package $($PSItem.id) $($PSItem.version): $($PSItem.Exception.Message). Retrying in 5 seconds ($attempt/$maxDownloadRetries)."
+				if ($attempt -ge $maxDownloadRetries) {
+					Write-Error -ErrorAction Continue "Failed to download package $($package.id) $($package.version) from $($package.content.src) after $maxDownloadRetries attempts: $($PSItem.Exception.Message)"
+				}
+				Write-Host "Failed to download package $($package.id) $($package.version): $($PSItem.Exception.Message). Retrying in 5 seconds ($attempt/$maxDownloadRetries)."
 				Start-Sleep -Seconds 5
 			}
 		}
@@ -150,6 +192,9 @@ while ($true) {
 
 	Write-Host "Processing batch of $onDiskPackageCount packages"
 	& sleet push --skip-existing $PWD
+	if ($LASTEXITCODE -ne 0) {
+			throw "Sleet failed with exit code $LASTEXITCODE"
+	}
 
 	$processed += (Get-Item -Path $PWD\*.nupkg).Count
 	Remove-Item -Path $PWD\*.nupkg -Force
