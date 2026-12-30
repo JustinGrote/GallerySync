@@ -1,6 +1,8 @@
 {
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0",
   "features": {
-    "ghcr.io/devcontainers/features/powershell:1": {}
+    "ghcr.io/devcontainers/features/docker-in-docker:4.1.4": {
+      "moby": false
+    }
   }
 }

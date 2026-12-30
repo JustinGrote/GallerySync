@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/dotnet/runtime:10.0
+FROM mcr.microsoft.com/dotnet/runtime:11.0
 ARG PS_VERSION=7.7.1
 ARG SLEET_VERSION=8.2.0
 # ENV SLEET_FEED_TYPE=
