@@ -152,24 +152,26 @@ while ($true) {
 	}
 	$firstScan = $false
 
-	Write-Host "Downloading $($packages.count) packages"
-	$packages | ForEach-Object -Throttle $concurrentDownloads -Parallel {
-		$package = $PSItem
-		$maxDownloadRetries = 3
-		for ($attempt = 1; $attempt -le $maxDownloadRetries; $attempt++) {
-			try {
-				Invoke-WebRequest $package.content.src -OutFile "$(New-Guid).nupkg" -ErrorAction Stop
-				break
-			} catch {
-				if ($PSItem.Exception.Response.StatusCode -eq 404) {
-					Write-Warning "Package $($package.id) $($package.version) not found at $($package.content.src). Sometimes a known issue with PSGallery (https://github.com/PowerShell/PowerShellGallery/issues/356) Skipping."
+	if (-not $processLastBatch) {
+		Write-Host "Downloading $($packages.count) packages"
+		$packages | ForEach-Object -Throttle $concurrentDownloads -Parallel {
+			$package = $PSItem
+			$maxDownloadRetries = 3
+			for ($attempt = 1; $attempt -le $maxDownloadRetries; $attempt++) {
+				try {
+					Invoke-WebRequest $package.content.src -OutFile "$(New-Guid).nupkg" -ErrorAction Stop
 					break
+				} catch {
+					if ($PSItem.Exception.Response.StatusCode -eq 404) {
+						Write-Warning "Package $($package.id) $($package.version) not found at $($package.content.src). Sometimes a known issue with PSGallery (https://github.com/PowerShell/PowerShellGallery/issues/356) Skipping."
+						break
+					}
+					if ($attempt -ge $maxDownloadRetries) {
+						Write-Error -ErrorAction Continue "Failed to download package $($package.id) $($package.version) from $($package.content.src) after $maxDownloadRetries attempts: $($PSItem.Exception.Message)"
+					}
+					Write-Host "Failed to download package $($package.id) $($package.version): $($PSItem.Exception.Message). Retrying in 5 seconds ($attempt/$maxDownloadRetries)."
+					Start-Sleep -Seconds 5
 				}
-				if ($attempt -ge $maxDownloadRetries) {
-					Write-Error -ErrorAction Continue "Failed to download package $($package.id) $($package.version) from $($package.content.src) after $maxDownloadRetries attempts: $($PSItem.Exception.Message)"
-				}
-				Write-Host "Failed to download package $($package.id) $($package.version): $($PSItem.Exception.Message). Retrying in 5 seconds ($attempt/$maxDownloadRetries)."
-				Start-Sleep -Seconds 5
 			}
 		}
 	}
@@ -193,7 +195,7 @@ while ($true) {
 	Write-Host "Processing batch of $onDiskPackageCount packages"
 	& sleet push --skip-existing $PWD
 	if ($LASTEXITCODE -ne 0) {
-			throw "Sleet failed with exit code $LASTEXITCODE"
+		throw "Sleet failed with exit code $LASTEXITCODE"
 	}
 
 	$processed += (Get-Item -Path $PWD\*.nupkg).Count
